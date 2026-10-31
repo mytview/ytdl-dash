@@ -48,6 +48,8 @@ type Service struct {
 	tailer   *runlog.Tailer
 
 	replaying atomic.Bool
+	dockerUp  atomic.Bool // the socket answered, at start or at a later minute: run, stop, health and version need it
+	hostAuto  bool        // HOST was not given: the daemon's name replaces the fallback once the socket answers
 	startedAt time.Time
 
 	mu         sync.RWMutex
@@ -75,19 +77,15 @@ type Service struct {
 
 // New wires the service from its config.
 func New(cfg Config) (*Service, error) {
-	s := &Service{cfg: cfg, verdicts: map[string]verdict{}, startedAt: time.Now()}
+	s := &Service{cfg: cfg, verdicts: map[string]verdict{}, startedAt: time.Now(), hostAuto: cfg.Host == ""}
 	if cfg.Container != "" {
-		d := &dockerx.Client{Socket: cfg.DockerSocket}
+		s.docker = &dockerx.Client{Socket: cfg.DockerSocket}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if d.Available(ctx) {
-			s.docker = d
-			if s.cfg.Host == "" { // the machine's name is the daemon's; this container's hostname is just its id
-				if name, err := d.Info(ctx); err == nil {
-					s.cfg.Host = name
-				}
-			}
-		} else {
-			log.Printf("docker: socket %s does not answer; health, run, stop and version come without it", cfg.DockerSocket)
+		if s.docker.Available(ctx) {
+			s.dockerUp.Store(true)
+			s.hostFromDaemon(ctx)
+		} else { // the agent often starts before the daemon is ready: refreshFast tries again each minute
+			log.Printf("docker: socket %s does not answer; health, run, stop and version come without it until it does", cfg.DockerSocket)
 		}
 		cancel()
 	}
@@ -292,11 +290,29 @@ func (s *Service) refreshSlow(ctx context.Context, scan bool) {
 	s.refreshFast(ctx)
 }
 
+// hostFromDaemon names the card after the Docker host when HOST was not given: this container's hostname is just its id.
+func (s *Service) hostFromDaemon(ctx context.Context) {
+	if !s.hostAuto {
+		return
+	}
+	if name, err := s.docker.Info(ctx); err == nil {
+		s.mu.Lock()
+		s.cfg.Host = name
+		s.mu.Unlock()
+	}
+}
+
 // refreshFast asks the container and the exit provider, both quick.
 func (s *Service) refreshFast(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if s.docker != nil {
+	if s.docker != nil && !s.dockerUp.Load() && s.docker.Available(ctx) { // it did not answer at start
+		log.Printf("docker: socket %s answers now", s.cfg.DockerSocket)
+		s.dockerUp.Store(true)
+		s.hostFromDaemon(ctx)
+		s.loadSubs() // the file stood in for the container's copy
+	}
+	if s.dockerUp.Load() {
 		st, err := s.docker.Inspect(ctx, s.cfg.Container)
 		s.mu.Lock()
 		if err == nil {
@@ -363,10 +379,14 @@ func (s *Service) loadSubs() {
 	retrying := s.subsRetry
 	s.mu.RUnlock()
 	fellBack := false
-	if s.docker != nil && s.cfg.Container != "" && s.cfg.SubsInContainer != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		out, e := s.docker.ExecOutput(ctx, s.cfg.Container, []string{"cat", s.cfg.SubsInContainer})
-		cancel()
+	if s.docker != nil && s.cfg.SubsInContainer != "" {
+		var out string
+		e := fmt.Errorf("the docker socket does not answer")
+		if s.dockerUp.Load() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			out, e = s.docker.ExecOutput(ctx, s.cfg.Container, []string{"cat", s.cfg.SubsInContainer})
+			cancel()
+		}
 		if e == nil {
 			list, err = subs.Parse([]byte(out))
 			source = s.cfg.Container + ":" + s.cfg.SubsInContainer
@@ -587,7 +607,7 @@ func (s *Service) capabilities() []string {
 		return nil
 	}
 	caps := []string{"rescan"}
-	if s.docker != nil && s.cfg.Container != "" {
+	if s.dockerUp.Load() {
 		caps = append(caps, "run", "stop")
 	}
 	if s.gluetun != nil {
@@ -719,7 +739,7 @@ func (s *Service) Current() string {
 // with "--match NAME" appended to RUN_COMMAND for the wrapper to forward. ytdl-sub matches names by substring, so a
 // name contained in another subscription's runs both.
 func (s *Service) RunNow(ctx context.Context, sub string) error {
-	if s.docker == nil || s.cfg.Container == "" {
+	if !s.dockerUp.Load() {
 		return fmt.Errorf("run needs YTDL_CONTAINER and the docker socket")
 	}
 	s.mu.Lock()
@@ -743,7 +763,7 @@ func (s *Service) RunNow(ctx context.Context, sub string) error {
 
 // StopRun ends the running ytdl-sub process.
 func (s *Service) StopRun(ctx context.Context) error {
-	if s.docker == nil || s.cfg.Container == "" {
+	if !s.dockerUp.Load() {
 		return fmt.Errorf("stop needs YTDL_CONTAINER and the docker socket")
 	}
 	_, err := s.docker.ExecOutput(ctx, s.cfg.Container, shellWords(s.cfg.StopCommand))

@@ -80,7 +80,12 @@
     .inst > .inst-head { grid-column: 1 / -1; }
     .inst > .acts { grid-column: 1 / -1; grid-row: auto; justify-content: flex-start; margin-top: 2px; }
   }
-  .acts .chip:disabled { opacity: .5; cursor: default; }
+  .chip:disabled { opacity: .5; cursor: default; }
+  .chip.busy:disabled { opacity: 1; color: var(--fg2); }   /* under way: a spinner, not a dimmed button */
+  .busy svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .busy svg { animation: none; } }
+  .rownote { color: var(--fg2); font-size: 12px; } .rownote.err { color: var(--bad); }
   #cmd-note:empty { display: none; }
   .stale { color: var(--warn); }
   .err { color: var(--bad); }
@@ -158,7 +163,10 @@ const POLL = {{POLL}} * 1000;
 const FILES = ['meta', 'instances', 'channels', 'runs', 'daily'];
 const TEXT_SORT = ['name', 'handle', 'instance', 'group', 'preset', 'status', 'last_file', 'checked_at'];
 const D = { errors: {} };
-const state = { instance: null, status: null, q: '', sort: 'gb', dir: -1, dailyTable: false };
+const state = { instance: null, status: null, q: '', sort: 'gb', dir: -1, dailyTable: false, pending: {}, msg: null };
+const PENDING_MS = Math.max(180000, 2.5 * POLL);   // a click's own mark on the row, until the data shows the run (the dashboard polls the agent at POLL)
+const key = (instance, sub) => instance + '\n' + (sub || '');
+const liveRun = (instance) => (Array.isArray(D.runs) ? D.runs : []).find((r) => r.result === 'running' && r.instance === instance) || null;
 const $ = (s, r) => (r || document).querySelector(s);
 const el = (tag, attrs, text) => { const e = document.createElement(tag); if (attrs) for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else e.setAttribute(k, v); } if (text != null) e.textContent = text; return e; };
 const svgEl = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); return e; };
@@ -209,11 +217,25 @@ const ICONS = {   // 24-unit glyphs: run and stop filled, reconnect an arrow aro
   stop: [['rect', { x: 5, y: 5, width: 14, height: 14, rx: 2, fill: 'currentColor', stroke: 'none' }]],
   reconnect: [['path', { d: 'M19.5 14.7A8 8 0 1 1 17.1 5.9' }], ['path', { d: 'M13.1 5.6 17.1 5.9 16.1 2' }]],
   rescan: [['circle', { cx: 10, cy: 10, r: 6 }], ['path', { d: 'M14.5 14.5 21 21' }]],
+  busy: [['path', { d: 'M12 3a9 9 0 1 1-6.4 2.6' }]],   // three quarters of a ring, spun by CSS
 };
 function icon(name) {
   const svg = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
   ICONS[name].forEach(([tag, attrs]) => svg.append(svgEl(tag, attrs)));
   return svg;
+}
+function busy(b, title) {   // a button whose action is under way: disabled, a spinner for its icon, the reason as its tooltip
+  b.disabled = true; b.classList.add('busy'); b.title = title; b.setAttribute('aria-label', title);
+  const old = b.querySelector('svg'); if (old) old.replaceWith(icon('busy')); else b.prepend(icon('busy'));
+}
+function settlePending() {   // a click's mark goes once the data shows its run, or after PENDING_MS; a refusal's note after 20 s
+  const runs = Array.isArray(D.runs) ? D.runs : [], now = Date.now();
+  Object.entries(state.pending).forEach(([k, at]) => {
+    const [instance, sub] = k.split('\n');
+    const seen = runs.some((r) => r.instance === instance && (r.sub || '') === sub && new Date(r.start) >= at - 120000);
+    if (seen || now - at > PENDING_MS) delete state.pending[k];
+  });
+  if (state.msg && now - state.msg.at > 20000) state.msg = null;
 }
 function layout() {   // one agent: its card and the runs share the top row and the chart takes the width below
   const single = Array.isArray(D.instances) && D.instances.length === 1;
@@ -243,7 +265,9 @@ function drawInstances() {
         if (!caps.includes(cmd)) return;
         const b = el('button', { type: 'button', class: 'chip', title: label, 'aria-label': label });
         b.append(icon(cmd), el('span', { class: 'label' }, label));
-        b.addEventListener('click', (ev) => { ev.stopPropagation(); command(i.instance, cmd, b); });
+        const run = cmd === 'run' ? liveRun(i.instance) : null;
+        if (run || (cmd === 'run' && key(i.instance, '') in state.pending)) busy(b, run ? 'A run is going' + (run.sub ? ': a check of ' + run.sub : '') : 'Starting…');
+        else b.addEventListener('click', (ev) => { ev.stopPropagation(); command(i.instance, cmd, b); });
         acts.append(b);
       });
       card.append(acts);
@@ -346,14 +370,19 @@ function drawChannels() {
     const tdLink = el('td'); const u = ytUrl(c.url); if (u) tdLink.append(el('a', { href: u, target: '_blank', rel: 'noopener' }, c.handle || u)); else tdLink.textContent = c.handle || '';
     const tdGb = el('td', { class: 'num' }); const bar = el('span', { class: 'bar' }); bar.style.width = Math.round(60 * (num(c.gb) || 0) / maxGb) + 'px'; tdGb.append(bar, document.createTextNode(fmt(c.gb, 1)));
     const check = c.check ? (c.check === 'ok' ? '✔ ' : '✘ ') + fmtTime(c.checked_at) + (num(c.check_added) ? ' +' + fmt(c.check_added) : '') : '';
-    const tdName = el('td');
+    const tdName = el('td'), k = key(c.instance, c.name), run = liveRun(c.instance);
+    const checking = (run != null && run.sub === c.name) || k in state.pending;   // its own check is going, or was just accepted
     if (canRun.has(c.instance)) {   // run ytdl-sub for this one subscription, out of schedule
       const b = el('button', { type: 'button', class: 'chip check', title: 'Check ' + c.name + ' now: a run of ytdl-sub for this subscription only', 'aria-label': 'Check ' + c.name + ' now' });
       b.append(icon('run'));
-      b.addEventListener('click', () => command(c.instance, 'run', b, c.name));
+      if (checking) busy(b, 'Checking ' + c.name + ' now');
+      else if (run) { b.disabled = true; b.title = 'A run is going on ' + c.instance + (run.sub ? ' (a check of ' + run.sub + ')' : '') + ': ytdl-sub takes one at a time'; }
+      else b.addEventListener('click', () => command(c.instance, 'run', b, c.name));
       tdName.append(b);
     }
     tdName.append(document.createTextNode(c.name));
+    if (checking) tdName.append(el('span', { class: 'rownote' }, ' · checking…'));
+    if (state.msg && state.msg.key === k) tdName.append(el('span', { class: 'rownote err' }, ' · ' + state.msg.text));
     tr.append(tdName, tdLink, el('td', null, c.instance), el('td', { class: 'hide-narrow' }, c.group || ''), el('td', { class: 'hide-narrow' }, c.preset === 'keep' ? 'keep' : ''),
       el('td', null, fmtDay(c.last_file)), el('td', { class: 'num' }, c.days_since_file == null ? '' : fmt(c.days_since_file)), el('td', { class: 'num' }, fmt(c.files30)), el('td', { class: 'num hide-narrow' }, fmt(c.files)),
       tdGb, el('td', { class: 'num hide-narrow' }, fmt(c.kept)), el('td', { class: 'hide-narrow' + (c.check === 'failed' ? ' st failed' : '') }, check), el('td', { class: 'st ' + (c.status || '') }, c.status || ''));
@@ -363,12 +392,15 @@ function drawChannels() {
 }
 async function command(instance, cmd, button, sub) {   // sub: a check of one subscription, through run?sub=
   if ((cmd === 'stop' || cmd === 'reconnect') && !confirm(cmd + ' on ' + instance + '?')) return;
-  const note = $('#cmd-note'); button.disabled = true; note.className = ''; note.textContent = instance + ': ' + (sub ? 'check ' + sub : cmd) + '…';
-  try { const r = await fetch('api/' + encodeURIComponent(instance) + '/' + cmd + (sub ? '?sub=' + encodeURIComponent(sub) : ''), { method: 'POST' }); const j = await r.json().catch(() => ({})); note.textContent = instance + ': ' + (j.result || j.error || ('HTTP ' + r.status)); if (!r.ok) note.className = 'err'; }
-  catch (e) { note.textContent = instance + ': ' + e.message; note.className = 'err'; }
-  button.disabled = false; setTimeout(load, 4000);
+  const note = $('#cmd-note'), k = key(instance, sub); button.disabled = true; note.className = ''; note.textContent = instance + ': ' + (sub ? 'check ' + sub : cmd) + '…';
+  let text, err = false;
+  try { const r = await fetch('api/' + encodeURIComponent(instance) + '/' + cmd + (sub ? '?sub=' + encodeURIComponent(sub) : ''), { method: 'POST' }); const j = await r.json().catch(() => ({})); text = j.result || j.error || ('HTTP ' + r.status); err = !r.ok; }
+  catch (e) { text = e.message; err = true; }
+  note.textContent = instance + ': ' + text; note.className = err ? 'err' : '';
+  if (cmd === 'run') { if (err) state.msg = { key: k, text, at: Date.now() }; else state.pending[k] = Date.now(); }   // the row or the card shows it, where the click was
+  button.disabled = false; redraw(); setTimeout(load, 4000);
 }
-function redraw() { layout(); drawMeta(); drawTake(); drawInstances(); drawDaily(); drawRuns(); drawChannels(); }
+function redraw() { settlePending(); layout(); drawMeta(); drawTake(); drawInstances(); drawDaily(); drawRuns(); drawChannels(); }
 document.querySelectorAll('#chan-table th button').forEach((b) => b.addEventListener('click', () => { if (state.sort === b.dataset.sort) state.dir = -state.dir; else { state.sort = b.dataset.sort; state.dir = TEXT_SORT.includes(b.dataset.sort) ? 1 : -1; } drawChannels(); }));
 $('#search').addEventListener('input', (e) => { state.q = e.target.value; drawChannels(); });
 $('#reset').addEventListener('click', () => { state.instance = null; state.status = null; state.q = ''; $('#search').value = ''; redraw(); });

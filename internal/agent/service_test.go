@@ -182,19 +182,31 @@ type fakeDocker struct {
 
 func (f *fakeDocker) serve(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dk") // not t.TempDir: a unix socket path must stay short
-	if err != nil {
-		t.Fatal(err)
-	}
-	sock := filepath.Join(dir, "docker.sock")
+	sock := shortSocketPath(t)
+	f.serveAt(t, sock)
+	return sock
+}
+
+// serveAt listens on a path the test chose, so the socket can appear after the agent started.
+func (f *fakeDocker) serveAt(t *testing.T, sock string) {
+	t.Helper()
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: f}
 	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close(); os.RemoveAll(dir) })
-	return sock
+	t.Cleanup(func() { srv.Close() })
+}
+
+func shortSocketPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dk") // not t.TempDir: a unix socket path must stay short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, "docker.sock")
 }
 
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +335,50 @@ func TestThroughTheSocket(t *testing.T) {
 	}
 	if err := svc.RunNow(ctx, ""); err == nil {
 		t.Error("a run was started while one was going")
+	}
+}
+
+// The agent often starts before the daemon answers (a host booting, a stack recreated): the socket is tried again each
+// minute, and when it answers the commands, the host's name and the container's copy of the subscriptions follow.
+func TestDockerSocketArrivesLater(t *testing.T) {
+	cfg, _, _ := writeFixture(t, t.TempDir())
+	fd := &fakeDocker{running: true, execs: map[string][]string{}, subs: "recent:\n  \"Optimum\": \"https://www.youtube.com/@optimumtech\"\n  \"Fireship\": \"https://www.youtube.com/@Fireship\"\n  \"Dead Channel\": \"https://www.youtube.com/@dead\"\n  \"Fourth\": \"https://www.youtube.com/@fourth\"\n"}
+	cfg.Host = ""
+	cfg.Container, cfg.DockerSocket, cfg.SubsInContainer = "ytdlsub-tech", shortSocketPath(t), "/config/subscriptions.yaml"
+	svc, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.Start(ctx)
+	inst := svc.Instance()
+	if caps := strings.Join(inst.Capabilities, ","); caps != "rescan" {
+		t.Errorf("capabilities %q before the socket answers, want rescan only", caps)
+	}
+	if inst.Host == "dockerhost" {
+		t.Error("host named by a daemon that was not there")
+	}
+	if n := len(svc.Channels()); n != 3 {
+		t.Fatalf("%d channels, want 3 from the file", n)
+	}
+	if err := svc.RunNow(ctx, ""); err == nil {
+		t.Error("a run was started without the socket")
+	}
+	fd.serveAt(t, cfg.DockerSocket)
+	svc.tick(ctx) // the minute's work finds it
+	inst = svc.Instance()
+	if caps := strings.Join(inst.Capabilities, ","); !strings.Contains(caps, "run") {
+		t.Errorf("capabilities %q after the socket answers, want run", caps)
+	}
+	if inst.Host != "dockerhost" {
+		t.Errorf("host %q, want the daemon's name once it answers", inst.Host)
+	}
+	if n := len(svc.Channels()); n != 4 {
+		t.Errorf("%d channels, want 4 from inside the container", n)
+	}
+	if err := svc.RunNow(ctx, "Fourth"); err != nil {
+		t.Errorf("a check through the socket that came later: %v", err)
 	}
 }
 

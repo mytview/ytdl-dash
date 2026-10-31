@@ -109,6 +109,11 @@ and `v0.1.3`: the card's actions drop to a bottom row in narrow cards, AGENTS ta
 footer, dashboard tests. `v0.1.4` (30 October): `/data/summary.json`, the fleet in one object for a home
 dashboard's card. `v0.1.5` (31 October): a check of one channel from the list (`POST /api/run?sub=NAME`, the run
 button before the channel's name).
+`v0.1.6` (prepared 31 October): the agent probes the Docker socket again each minute when it did not answer at
+start (an agent that booted before the daemon ran without run, stop, health and version until restarted, and its
+channels had no check button); the page shows a check on its row (a spinner and "checking…" while the run is going,
+the instance's other buttons disabled meanwhile, a refusal printed on the row), the card's Run button spins the same
+way.
 
 Not done:
 
