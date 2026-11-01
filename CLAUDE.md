@@ -62,6 +62,7 @@ locally); the dashboard replaces the page's collector.
 | `internal/model` | the JSON shapes agent and dashboard share |
 | `deploy/` | `instance/`: the compose example beside one ytdl-sub, gluetun optional, and the `cron.sh` wrapper; `dashboard/`: the dashboard's compose |
 | `testdata/` | a real cron log sample and two subscriptions files (generic shapes, and a grouped file `scripts/fixture.py` writes) |
+| `VERSION` | the release the tree is heading for; raising it on main makes the workflow build, tag and publish |
 | `scripts/` | `dev.sh`, the dashboard from the tree over the agents named in the gitignored `local/.env` (or as the local image, or an agent over a fixture); `fixture.py`, a synthetic library, config and cron log to run agent and dashboard without ytdl-sub (the README screenshot; `FIXTURE_SEED` varies the data); `build.sh` for local images |
 
 ## Working on it
@@ -77,8 +78,11 @@ locally); the dashboard replaces the page's collector.
 - The page: light and dark come from the same tokens, the palette passed the dataviz checks, and a layout change is
   rendered with headless Chrome at desktop and 500 px widths before it is called done.
 - Images: `Dockerfile` builds either program (`--build-arg CMD=agent|dash`), `scripts/build.sh` does it locally, and
-  `.github/workflows/ci.yml` tests on every push and publishes multi-arch images on a `v*` tag as
-  `ghcr.io/mytview/ytdl-dash` and `ghcr.io/mytview/ytdl-dash-agent` with the workflow's own token. GHCR only, no
+  `.github/workflows/ci.yml` tests on every push. A release is a commit on main that raises `VERSION`: the workflow
+  pushes the multi-arch images as `ghcr.io/mytview/ytdl-dash` and `ghcr.io/mytview/ytdl-dash-agent` with its own
+  token, then creates the tag `vX.Y.Z` and a GitHub release whose notes are the commit messages. A push that leaves
+  `VERSION` at a tagged number releases nothing, so commits can land until one is worth shipping; pushes are
+  released one at a time. No tags by hand. GHCR only, no
   Docker Hub and no registry secrets: the audience pulls ytdl-sub itself from GHCR, and a mirror added later costs two
   lines while one removed later breaks compose files. The repository is `github.com/mytview/ytdl-dash`, under the
   `mytview` GitHub organisation like mytview-server.
@@ -117,7 +121,9 @@ button before the channel's name).
 start (an agent that booted before the daemon ran without run, stop, health and version until restarted, and its
 channels had no check button); the page shows a check on its row (a spinner and "checking…" while the run is going,
 the instance's other buttons disabled meanwhile, a refusal printed on the row), the card's Run button spins the same
-way.
+way. After it, on main (1 November): the browser icon (mytview's play mark in red), `scripts/dev.sh` with the
+gitignored `local/`, the page's footer with the dashboard's version and the agents' versions grouped, and releases cut
+by the workflow when a commit on main raises `VERSION` instead of by a tag pushed by hand.
 
 Not done:
 

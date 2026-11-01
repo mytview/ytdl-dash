@@ -2,10 +2,14 @@ name: ci
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 permissions:
   contents: read
+# Pushes are released one at a time, so the second of two quick pushes sees the tag the first one made; pull requests
+# run on their own.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || format('pr-{0}', github.ref) }}
+  cancel-in-progress: false
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -18,13 +22,40 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
-  images:
-    # Multi-arch images on a version tag, pushed to GHCR as ghcr.io/mytview/ytdl-dash and
-    # ghcr.io/mytview/ytdl-dash-agent with the workflow's own GITHUB_TOKEN: no registry secrets. A new package lands
-    # under the organisation as private and is set to public once, in the package's settings on GitHub, after the
-    # first push.
+      - name: VERSION is x.y.z
+        run: grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' VERSION
+  version:
+    # A release is a commit on main that raises VERSION: the file names the tag, and the push that carries it builds
+    # the images, then creates the tag and a GitHub release. A push that leaves VERSION at a version already tagged
+    # releases nothing, so several commits can land before one release.
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      release: ${{ steps.pick.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: pick
+        run: |
+          v=$(cat VERSION)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "v$v is tagged already: nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "releasing v$v"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+  images:
+    # Multi-arch images pushed to GHCR as ghcr.io/mytview/ytdl-dash and ghcr.io/mytview/ytdl-dash-agent with the
+    # workflow's own GITHUB_TOKEN: no registry secrets. A new package lands under the organisation as private and is
+    # set to public once, in the package's settings on GitHub, after the first push.
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,8 +74,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: version
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -52,9 +81,28 @@ jobs:
           push: true
           build-args: |
             CMD=${{ matrix.cmd }}
-            VERSION=${{ env.VERSION }}
+            VERSION=${{ needs.version.outputs.version }}
           tags: |
-            ghcr.io/mytview/${{ matrix.image }}:${{ env.VERSION }}
+            ghcr.io/mytview/${{ matrix.image }}:${{ needs.version.outputs.version }}
             ghcr.io/mytview/${{ matrix.image }}:latest
           cache-from: type=gha,scope=${{ matrix.cmd }}
           cache-to: type=gha,scope=${{ matrix.cmd }},mode=max
+  tag:
+    # The tag comes after the images, so a tag never exists without them. A tag the workflow's token pushes starts no
+    # second run. The GitHub release carries the commit messages since the previous tag as its notes.
+    needs: [version, images]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git tag -a "v$VERSION" -m "v$VERSION"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --title "v$VERSION" --generate-notes
