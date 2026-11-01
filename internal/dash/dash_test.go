@@ -3,6 +3,7 @@ package dash
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,5 +105,26 @@ func TestCommandsOffWithoutToken(t *testing.T) {
 	resp, _ := http.Post(srv.URL+"/api/alpha/rescan", "", nil)
 	if resp.StatusCode != http.StatusForbidden || len(cmds) != 0 {
 		t.Errorf("without a token: %d %v", resp.StatusCode, cmds)
+	}
+}
+
+// The icon ships inside the binary: mytview's play mark in red, as SVG with PNG fallbacks, linked from the page.
+func TestIcon(t *testing.T) {
+	d, _ := New(Config{Agents: ParseAgents("http://127.0.0.1:1"), Poll: time.Hour})
+	srv := httptest.NewServer(d.Handler())
+	defer srv.Close()
+	for _, c := range []struct{ path, ctype, magic string }{{"/favicon.svg", "image/svg+xml", "<svg"}, {"/favicon.png", "image/png", "\x89PNG"}, {"/apple-touch-icon.png", "image/png", "\x89PNG"}, {"/", "text/html; charset=utf-8", "<!doctype html>"}} {
+		resp, err := http.Get(srv.URL + c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != c.ctype || !strings.HasPrefix(string(b), c.magic) {
+			t.Errorf("%s: %d %s %q", c.path, resp.StatusCode, resp.Header.Get("Content-Type"), string(b[:min(len(b), 20)]))
+		}
+		if c.path == "/" && !strings.Contains(string(b), `<link rel="icon" href="favicon.svg" type="image/svg+xml">`) {
+			t.Error("the page does not link the icon")
+		}
 	}
 }

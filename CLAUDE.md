@@ -58,7 +58,7 @@ locally); the dashboard replaces the page's collector.
 | `internal/actions` | triggers and actions |
 | `internal/gluetun`, `internal/dockerx` | gluetun control server and Docker Engine API clients, no SDKs |
 | `internal/agent` | config from the environment, the service (state machine, scans, persistence), the HTTP handler |
-| `internal/dash` | polls agents, merges, serves the page and proxies commands; `web/index.html` is the page |
+| `internal/dash` | polls agents, merges, serves the page and proxies commands; `web/` holds the page and its icon: mytview's play mark with the amber swapped for red (`favicon.svg`, measured from mytview's 512 px favicon master; the PNGs are rendered from it) |
 | `internal/model` | the JSON shapes agent and dashboard share |
 | `deploy/` | `instance/`: the compose example beside one ytdl-sub, gluetun optional, and the `cron.sh` wrapper; `dashboard/`: the dashboard's compose |
 | `testdata/` | a real cron log sample and two subscriptions files (generic shapes, and a grouped file `scripts/fixture.py` writes) |

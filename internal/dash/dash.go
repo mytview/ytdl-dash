@@ -20,8 +20,8 @@ import (
 	"github.com/mytview/ytdl-dash/internal/model"
 )
 
-//go:embed web/index.html
-var web embed.FS
+//go:embed web
+var web embed.FS // the page and its icon
 
 // Agent is one configured agent.
 type Agent struct {
@@ -301,6 +301,18 @@ func (d *Dash) Handler() http.Handler {
 		w.Write(d.page)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	for _, f := range []struct{ name, ctype string }{{"favicon.svg", "image/svg+xml"}, {"favicon.png", "image/png"}, {"apple-touch-icon.png", "image/png"}} {
+		b, err := web.ReadFile("web/" + f.name)
+		if err != nil {
+			panic(err) // the files are embedded at build time
+		}
+		ctype := f.ctype
+		mux.HandleFunc("GET /"+f.name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.Write(b)
+		})
+	}
 	mux.HandleFunc("GET /data/{file}", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.RLock()
 		b, ok := d.files[r.PathValue("file")]
