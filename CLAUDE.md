@@ -62,13 +62,17 @@ locally); the dashboard replaces the page's collector.
 | `internal/model` | the JSON shapes agent and dashboard share |
 | `deploy/` | `instance/`: the compose example beside one ytdl-sub, gluetun optional, and the `cron.sh` wrapper; `dashboard/`: the dashboard's compose |
 | `testdata/` | a real cron log sample and two subscriptions files (generic shapes, and a grouped file `scripts/fixture.py` writes) |
-| `scripts/` | `fixture.py`, a synthetic library, config and cron log to run agent and dashboard without ytdl-sub (the README screenshot; `FIXTURE_SEED` varies the data), and `build.sh` for local images |
+| `scripts/` | `dev.sh`, the dashboard from the tree over the agents named in the gitignored `local/.env` (or as the local image, or an agent over a fixture); `fixture.py`, a synthetic library, config and cron log to run agent and dashboard without ytdl-sub (the README screenshot; `FIXTURE_SEED` varies the data); `build.sh` for local images |
 
 ## Working on it
 
 - `gofmt -l .` prints nothing; `go vet ./...` and `go test -race ./...` pass. A parser change comes with a sample in
   `testdata/` and a test.
-- To try a change on a real host: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/agent` (same for dash), run
+- To try a dashboard change before committing: `scripts/dev.sh` runs it from the source on 127.0.0.1:8089 over the agents
+  in `local/.env` (AGENTS, TOKEN; the folder is gitignored, so the owner's addresses stay out of the tree);
+  `scripts/dev.sh image` does the same through the image `scripts/build.sh` builds, and `scripts/dev.sh agent DIR` runs an
+  agent over a fixture when no instance is at hand.
+- To try an agent change on a real host: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/agent`, run
   `ytdl-agent scan` against the library first, then the agent on a loopback LISTEN with a throwaway STATE_DIR.
 - The page: light and dark come from the same tokens, the palette passed the dataviz checks, and a layout change is
   rendered with headless Chrome at desktop and 500 px widths before it is called done.
