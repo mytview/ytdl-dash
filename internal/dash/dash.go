@@ -82,6 +82,7 @@ func New(cfg Config) (*Dash, error) {
 	}
 	page := bytes.ReplaceAll(raw, []byte("{{TITLE}}"), []byte(htmlEscape(cfg.Title)))
 	page = bytes.ReplaceAll(page, []byte("{{POLL}}"), []byte(fmt.Sprint(int(cfg.Poll.Seconds()))))
+	page = bytes.ReplaceAll(page, []byte("{{VERSION}}"), []byte(htmlEscape(cfg.Version)))
 	d := &Dash{cfg: cfg, http: &http.Client{Timeout: 25 * time.Second}, files: map[string][]byte{}, page: page}
 	for _, a := range cfg.Agents {
 		d.agents = append(d.agents, &agentState{cfg: a})

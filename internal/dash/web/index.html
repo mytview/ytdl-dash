@@ -73,7 +73,7 @@
   input[type=search] { font: inherit; font-size: 13px; padding: .25em .6em; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); min-width: 12rem; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; }
   .acts { display: flex; flex-wrap: wrap; gap: 6px; }
-  .foot { font-size: 12px; color: var(--muted); }
+  .foot { font-size: 12px; color: var(--muted); } .foot a { color: inherit; }
   .check { display: inline-flex; align-items: center; padding: .1em .45em; margin-right: .5em; vertical-align: middle; } .check svg { width: 10px; height: 10px; }
   .sub { color: var(--fg2); }   /* the machine and the ytdl-sub version: there when you look for them */
   .acts .chip { font-size: 12px; display: inline-flex; align-items: center; gap: .4em; padding: .2em .7em; }
@@ -157,6 +157,7 @@
       </table>
     </div>
   </section>
+  <footer class="note foot">ytdl-dash {{VERSION}}<span id="foot-agents"></span> · <a href="https://github.com/mytview/ytdl-dash">github.com/mytview/ytdl-dash</a></footer>
 </main>
 <script>
 'use strict';
@@ -403,7 +404,15 @@ async function command(instance, cmd, button, sub) {   // sub: a check of one su
   if (cmd === 'run') { if (err) state.msg = { key: k, text, at: Date.now() }; else state.pending[k] = Date.now(); }   // the row or the card shows it, where the click was
   button.disabled = false; redraw(); setTimeout(load, 4000);
 }
-function redraw() { settlePending(); layout(); drawMeta(); drawTake(); drawInstances(); drawDaily(); drawRuns(); drawChannels(); }
+function drawFoot() {   // the agents' versions beside the dashboard's: one number when they agree, else each group with its instances
+  const f = $('#foot-agents'); f.textContent = '';
+  const I = Array.isArray(D.instances) ? D.instances.filter((i) => i.agent) : [];
+  if (!I.length) return;
+  const byVer = {}; I.forEach((i) => (byVer[i.agent] = byVer[i.agent] || []).push(i.instance));
+  const vers = Object.keys(byVer).sort();
+  f.textContent = ' · ' + (vers.length === 1 ? plural(I.length, 'agent ', 'agents ') + vers[0] : 'agents ' + vers.map((v) => v + ' (' + byVer[v].join(', ') + ')').join(', '));
+}
+function redraw() { settlePending(); layout(); drawMeta(); drawTake(); drawInstances(); drawDaily(); drawRuns(); drawChannels(); drawFoot(); }
 document.querySelectorAll('#chan-table th button').forEach((b) => b.addEventListener('click', () => { if (state.sort === b.dataset.sort) state.dir = -state.dir; else { state.sort = b.dataset.sort; state.dir = TEXT_SORT.includes(b.dataset.sort) ? 1 : -1; } drawChannels(); }));
 $('#search').addEventListener('input', (e) => { state.q = e.target.value; drawChannels(); });
 $('#reset').addEventListener('click', () => { state.instance = null; state.status = null; state.q = ''; $('#search').value = ''; redraw(); });

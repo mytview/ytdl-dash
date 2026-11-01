@@ -110,7 +110,7 @@ func TestCommandsOffWithoutToken(t *testing.T) {
 
 // The icon ships inside the binary: mytview's play mark in red, as SVG with PNG fallbacks, linked from the page.
 func TestIcon(t *testing.T) {
-	d, _ := New(Config{Agents: ParseAgents("http://127.0.0.1:1"), Poll: time.Hour})
+	d, _ := New(Config{Agents: ParseAgents("http://127.0.0.1:1"), Poll: time.Hour, Version: "9.9.9"})
 	srv := httptest.NewServer(d.Handler())
 	defer srv.Close()
 	for _, c := range []struct{ path, ctype, magic string }{{"/favicon.svg", "image/svg+xml", "<svg"}, {"/favicon.png", "image/png", "\x89PNG"}, {"/apple-touch-icon.png", "image/png", "\x89PNG"}, {"/", "text/html; charset=utf-8", "<!doctype html>"}} {
@@ -125,6 +125,9 @@ func TestIcon(t *testing.T) {
 		}
 		if c.path == "/" && !strings.Contains(string(b), `<link rel="icon" href="favicon.svg" type="image/svg+xml">`) {
 			t.Error("the page does not link the icon")
+		}
+		if c.path == "/" && !strings.Contains(string(b), "ytdl-dash 9.9.9<") {
+			t.Error("the page does not carry the dashboard's version")
 		}
 	}
 }
