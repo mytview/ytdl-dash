@@ -41,6 +41,15 @@ locally); the dashboard replaces the page's collector.
 - **gluetun is a provider, not a dependency.** Exit address and reconnect appear when `GLUETUN_API_URL` is set.
   Trigger actions are generic (gluetun-reconnect, restart:<container>, webhook:<url>, notify:<url>, log) and the old
   watchdog variables (TRIGGER_STRINGS, RESTART_TARGET, RESTART_COOLDOWN) still work.
+- **A reconnect looks for an address that works, not for a different one.** A VPN region has a handful of servers, so
+  "different from the last address" walks in circles among refused ones. The address a trigger leaves is remembered
+  as refused for a day (`STATE_DIR/refused.json`), no reconnect settles on a remembered one, and a round that finds
+  none pauses triggered reconnects for an hour instead of cycling on. The trigger itself waits for three lines in two
+  minutes: one refusal happens on a good address too.
+- **gluetun's address is not trusted to be there.** It comes from lookup services gluetun asks after each connect, and
+  after many reconnects it reads empty while the tunnel works. The agent then asks `EXIT_PROBE` from inside the
+  ytdl-sub container, through the socket, both for the card and to tell the address before and after a reconnect.
+  With neither, a reconnect is one cycle and says the address is unknown.
 - **Commands only with a token.** POST routes answer 403 while TOKEN is empty and 401 without the bearer. The
   dashboard proxies commands, so the browser never holds the token.
 - **Subscriptions are read through the socket first** (`cat /config/subscriptions.yaml` inside the container), because
@@ -125,10 +134,14 @@ way. After it, on main (1 November): the browser icon (mytview's play mark in re
 gitignored `local/`, the page's footer with the dashboard's version and the agents' versions grouped, and releases cut
 by the workflow when a commit on main raises `VERSION` instead of by a tag pushed by hand.
 
+On main after `v0.1.8` (21 December 2026), from the first deployment: an instance whose region was refused almost
+whole had reconnected about 700 times in three days and settled nowhere. It could not see its address (gluetun's
+lookup failed on every connect after the first day), and while it still could, 48 of 52 reconnects had landed on an
+address it had left as refused. Hence the two decisions above on reconnects, with tests for `internal/gluetun` over
+a stand-in control server. Not yet run against a real tunnel.
+
 Not done:
 
-- `internal/gluetun` has no tests. The agent's service test covers the agent end to end against files and a fake
-  Docker socket; the dashboard's test runs it over fake agents.
 - Archive to subscription matching is exact equality between the archive file name and the subscription name. A
   renamed subscription shows as never downloaded under its new name. Accepted.
 

@@ -93,7 +93,11 @@ func New(cfg Config) (*Service, error) {
 		s.cfg.Host, _ = os.Hostname()
 	}
 	if cfg.GluetunURL != "" {
-		s.gluetun = &gluetun.Client{BaseURL: cfg.GluetunURL, APIKey: cfg.GluetunKey, Log: log.Printf}
+		s.gluetun = &gluetun.Client{BaseURL: cfg.GluetunURL, APIKey: cfg.GluetunKey, Log: log.Printf,
+			Refused: &gluetun.Refused{TTL: cfg.RefusedFor, Path: filepath.Join(cfg.StateDir, "refused.json")}}
+		if s.docker != nil && cfg.ExitProbe != "" {
+			s.gluetun.Probe = s.probeExit
+		}
 	}
 	triggers, err := actions.ParseEnv()
 	if err != nil {
@@ -101,7 +105,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	hooks := actions.Hooks{Instance: cfg.Instance, Log: log.Printf}
 	if s.gluetun != nil {
-		hooks.Reconnect = s.gluetun.Reconnect
+		hooks.Reconnect = func(ctx context.Context) (string, error) { return s.reconnect(ctx, true) }
 	}
 	if s.docker != nil {
 		hooks.Restart = func(ctx context.Context, name string) error { return s.docker.Restart(ctx, name, 30) }
@@ -334,9 +338,13 @@ func (s *Service) refreshFast(ctx context.Context) {
 		}
 	}
 	if s.gluetun != nil {
-		e, err := s.gluetun.PublicIP(ctx)
+		e, err := s.gluetun.Exit(ctx)
+		_, paused := s.gluetun.Paused()
 		s.mu.Lock()
 		s.exit, s.exitErr = e, err
+		if !paused {
+			s.clearWarning("exit")
+		}
 		s.mu.Unlock()
 	}
 }
@@ -770,12 +778,25 @@ func (s *Service) StopRun(ctx context.Context) error {
 	return err
 }
 
-// Reconnect cycles the gluetun tunnel.
+// Reconnect cycles the gluetun tunnel because someone asked: the address it leaves is not held against it.
 func (s *Service) Reconnect(ctx context.Context) (string, error) {
 	if s.gluetun == nil {
 		return "", fmt.Errorf("no gluetun configured")
 	}
-	ip, err := s.gluetun.Reconnect(ctx)
+	return s.reconnect(ctx, false)
+}
+
+// reconnect cycles the tunnel; refused says a trigger asked, so the address before was refused. A round that found
+// only refused addresses is a warning for as long as it holds further reconnects back.
+func (s *Service) reconnect(ctx context.Context, refused bool) (string, error) {
+	ip, err := s.gluetun.Reconnect(ctx, refused)
+	s.mu.Lock()
+	if _, paused := s.gluetun.Paused(); paused && err != nil {
+		s.setWarning("exit", err.Error())
+	} else {
+		s.clearWarning("exit")
+	}
+	s.mu.Unlock()
 	go s.refreshFast(context.Background())
 	return ip, err
 }

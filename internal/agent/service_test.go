@@ -178,6 +178,7 @@ type fakeDocker struct {
 	execs   map[string][]string
 	last    []string // the last command created
 	cats    int      // how many times the subscriptions were read
+	trace   string   // what the exit probe's URL answers inside the container
 }
 
 func (f *fakeDocker) serve(t *testing.T) string {
@@ -238,9 +239,12 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"Id": id})
 	case strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
 		out := "ytdl-sub 2.0\n"
-		if cmd := f.execs[strings.TrimSuffix(strings.TrimPrefix(p, "/exec/"), "/start")]; len(cmd) > 0 && cmd[0] == "cat" {
+		switch cmd := f.execs[strings.TrimSuffix(strings.TrimPrefix(p, "/exec/"), "/start")]; {
+		case len(cmd) > 0 && cmd[0] == "cat":
 			out = f.subs
 			f.cats++
+		case len(cmd) > 1 && cmd[len(cmd)-2] == "probe": // the exit probe: sh -c SCRIPT probe URL
+			out = f.trace
 		}
 		frame := make([]byte, 8) // Docker's multiplexed stream: type, three zero bytes, big-endian length, payload
 		frame[0] = 1
@@ -392,5 +396,52 @@ func TestShellWords(t *testing.T) {
 	}
 	if got := shellWords(`sh -c 'bash /config/cron "$@" >> /config/.cron.log 2>&1' cron`); len(got) != 4 || got[2] != `bash /config/cron "$@" >> /config/.cron.log 2>&1` || got[3] != "cron" {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestParseProbe(t *testing.T) {
+	trace := "fl=1f1\nh=1.1.1.1\nip=203.0.113.7\nts=1797850000.1\nvisit_scheme=https\ncolo=MAD\nloc=ES\ntls=TLSv1.3\n"
+	if e, ok := parseProbe(trace); !ok || e.IP != "203.0.113.7" || e.Country != "ES" || e.String() != "ES" {
+		t.Errorf("trace: %+v %v", e, ok)
+	}
+	if e, ok := parseProbe(" 2001:db8::7\n"); !ok || e.IP != "2001:db8::7" || e.Country != "" {
+		t.Errorf("bare address: %+v %v", e, ok)
+	}
+	for _, body := range []string{"", "<html>blocked</html>", "ip=not-an-address\nloc=ES\n"} {
+		if e, ok := parseProbe(body); ok {
+			t.Errorf("%q read as %+v", body, e)
+		}
+	}
+}
+
+// gluetun runs and reports no address (its own lookup failed): the card shows what a request from inside the ytdl-sub
+// container saw, through the socket, and not "not connected".
+func TestExitFromInsideTheContainerWhenGluetunHasNone(t *testing.T) {
+	glue := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/publicip/ip":
+			w.Write([]byte(`{"public_ip":""}`))
+		case "/v1/vpn/status":
+			w.Write([]byte(`{"status":"running"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer glue.Close()
+	fd := &fakeDocker{running: true, execs: map[string][]string{}, subs: "recent:\n  \"Optimum\": \"https://www.youtube.com/@optimumtech\"\n",
+		trace: "h=1.1.1.1\nip=203.0.113.7\ncolo=MAD\nloc=ES\n"}
+	cfg, _, _ := writeFixture(t, t.TempDir())
+	cfg.Container, cfg.DockerSocket = "ytdlsub-main", fd.serve(t)
+	cfg.GluetunURL, cfg.ExitProbe, cfg.RefusedFor = glue.URL, "https://probe.example/trace", 24*time.Hour
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.refreshFast(context.Background())
+	if i := s.Instance(); i.Mode != "vpn" || i.ExitIP != "203.0.113.7" || i.Exit != "ES" {
+		t.Fatalf("card: mode %q exit %q address %q", i.Mode, i.Exit, i.ExitIP)
+	}
+	if got := fd.lastExec(); len(got) != 5 || got[0] != "sh" || got[3] != "probe" || got[4] != "https://probe.example/trace" {
+		t.Errorf("probe exec %q", got)
 	}
 }

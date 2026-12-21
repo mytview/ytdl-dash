@@ -50,3 +50,46 @@ func TestFeedFiresOncePerCooldown(t *testing.T) {
 		t.Fatalf("reconnects %d notifies %d", reconnects, hits)
 	}
 }
+
+// gluetun-reconnect waits for several matching lines in a short time: one refusal also happens on a good address.
+func TestReconnectWaitsForSeveralLines(t *testing.T) {
+	var reconnects int32
+	tr := &Trigger{Match: "Sign in", Action: "gluetun-reconnect", Cooldown: time.Hour, After: 3, Within: 80 * time.Millisecond}
+	r := &Runner{Triggers: []*Trigger{tr}, Hooks: Hooks{Reconnect: func(context.Context) (string, error) { atomic.AddInt32(&reconnects, 1); return "1.2.3.4", nil }}}
+	line := "ERROR: Sign in to confirm you're not a bot"
+	r.Feed(line)
+	r.Feed(line)
+	time.Sleep(120 * time.Millisecond) // the two lines age out
+	r.Feed(line)
+	r.Feed(line)
+	time.Sleep(30 * time.Millisecond)
+	if n := atomic.LoadInt32(&reconnects); n != 0 {
+		t.Fatalf("fired %d times on two lines within the time", n)
+	}
+	r.Feed(line) // the third within the time
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && atomic.LoadInt32(&reconnects) < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := atomic.LoadInt32(&reconnects); n != 1 {
+		t.Fatalf("fired %d times on the third line", n)
+	}
+}
+
+func TestParseEnvAfterAndWithin(t *testing.T) {
+	t.Setenv("TRIGGERS", "Sign in to confirm => gluetun-reconnect; HTTP Error 429 => notify:https://ntfy.sh/x")
+	ts, err := ParseEnv()
+	if err != nil || ts[0].After != 3 || ts[1].After != 1 || ts[0].Within != 2*time.Minute {
+		t.Fatalf("defaults: %v, reconnect after %d within %s, notify after %d", err, ts[0].After, ts[0].Within, ts[1].After)
+	}
+	t.Setenv("TRIGGER_AFTER", "1")
+	t.Setenv("TRIGGER_WITHIN", "30")
+	ts, err = ParseEnv()
+	if err != nil || ts[0].After != 1 || ts[1].After != 1 || ts[0].Within != 30*time.Second {
+		t.Fatalf("set: %v, %d %d %s", err, ts[0].After, ts[1].After, ts[0].Within)
+	}
+	t.Setenv("TRIGGER_AFTER", "0")
+	if _, err := ParseEnv(); err == nil {
+		t.Error("TRIGGER_AFTER=0 accepted")
+	}
+}

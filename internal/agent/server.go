@@ -34,6 +34,9 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /api/stop", s.command(func(ctx context.Context, _ *http.Request) (string, error) { return "stop sent", s.StopRun(ctx) }))
 	mux.HandleFunc("POST /api/reconnect", s.command(func(ctx context.Context, _ *http.Request) (string, error) {
 		ip, err := s.Reconnect(ctx)
+		if ip == "" {
+			return "reconnected, address unknown", err
+		}
 		return "reconnected, new address " + ip, err
 	}))
 	mux.HandleFunc("POST /api/rescan", s.command(func(ctx context.Context, _ *http.Request) (string, error) { s.Rescan(); return "rescanned", nil }))

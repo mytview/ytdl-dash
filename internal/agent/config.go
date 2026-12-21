@@ -34,6 +34,9 @@ type Config struct {
 	GluetunURL string // GLUETUN_API_URL: makes gluetun the exit provider and enables gluetun-reconnect
 	GluetunKey string // GLUETUN_API_KEY
 	ExitLabel  string // EXIT_LABEL, default "own address": the exit text without a provider
+	ExitProbe  string // EXIT_PROBE, default https://1.1.1.1/cdn-cgi/trace: asked from inside YTDL_CONTAINER for the
+	// tunnel's address when gluetun reports none (needs the socket); none turns it off
+	RefusedFor time.Duration // REFUSED_FOR, default 24h: how long an address a trigger left stays out of reconnects
 
 	Rescan       time.Duration // RESCAN, default 30m: archive scan while idle (always after a run)
 	HealthMaxAge time.Duration // HEALTH_MAX_AGE, default 6h: without a container healthcheck, how old .last-success may be
@@ -74,7 +77,14 @@ func ConfigFromEnv(version string) (Config, error) {
 	c.GluetunURL = strings.TrimRight(env("GLUETUN_API_URL", ""), "/")
 	c.GluetunKey = env("GLUETUN_API_KEY", "")
 	c.ExitLabel = env("EXIT_LABEL", "own address")
+	c.ExitProbe = env("EXIT_PROBE", "https://1.1.1.1/cdn-cgi/trace")
+	if c.ExitProbe == "none" {
+		c.ExitProbe = ""
+	}
 	var err error
+	if c.RefusedFor, err = time.ParseDuration(env("REFUSED_FOR", "24h")); err != nil {
+		return c, fmt.Errorf("REFUSED_FOR: %w", err)
+	}
 	if c.Rescan, err = time.ParseDuration(env("RESCAN", "30m")); err != nil {
 		return c, fmt.Errorf("RESCAN: %w", err)
 	}

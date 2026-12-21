@@ -139,7 +139,8 @@ The agent mounts the instance's config and media folders read-only and:
    `ytdl-agent scan [-subs subscriptions.yaml] /media` shows what the agent finds and how long the share takes.
 4. **Asks around.** With the Docker socket it reads the container's health and the ytdl-sub version and can start or
    stop a run; without it, the agent only observes. With gluetun's control server it shows the exit country and city
-   and can reconnect.
+   and can reconnect. When gluetun has no address to report while the tunnel runs (its own lookup of it can fail), the
+   agent asks from inside the ytdl-sub container instead, through the socket.
 
 The dashboard polls every agent's `/api/all`, merges the answers, serves the page and forwards commands with the shared
 token, so the browser never holds it.
@@ -161,10 +162,15 @@ token, so the browser never holds it.
 Mounts: ytdl-sub's config folder at `/config` and the library at `/media`, both read-only; a folder for the run history
 at `/data`; the Docker socket, optionally.
 
-Actions: `gluetun-reconnect` (cycles the tunnel until the public address changes), `restart:<container>`,
-`webhook:<url>` (POSTs JSON with instance, trigger, line and time; a Discord webhook URL gets `content`),
-`notify:<url>` (POSTs plain text, ntfy-style, with a `Title` header), `log`. docker-log-watchdog's `TRIGGER_STRINGS`,
-`RESTART_TARGET` and `RESTART_COOLDOWN` still work for a one-action setup.
+Actions: `gluetun-reconnect`, `restart:<container>`, `webhook:<url>` (POSTs JSON with instance, trigger, line and
+time; a Discord webhook URL gets `content`), `notify:<url>` (POSTs plain text, ntfy-style, with a `Title` header),
+`log`. docker-log-watchdog's `TRIGGER_STRINGS`, `RESTART_TARGET` and `RESTART_COOLDOWN` still work for a one-action
+setup.
+
+`gluetun-reconnect` waits for three matching lines within two minutes, since a site refuses the odd request on a good
+address too. It then remembers the address it is on as refused for a day and cycles the tunnel until it exits at an
+address that is new and not remembered. A VPN region has only a handful of servers: when eight cycles find none, the
+agent says so on the card and leaves the tunnel alone for an hour.
 
 ```yaml
 TRIGGERS: "Sign in to confirm => gluetun-reconnect; HTTP Error 429 => notify:https://ntfy.sh/ytdl"
@@ -188,7 +194,11 @@ TRIGGERS: "Sign in to confirm => gluetun-reconnect; HTTP Error 429 => notify:htt
 | `STOP_COMMAND` | `pkill -TERM -f [y]tdl-sub\ -l` | what "stop" executes |
 | `VERSION_COMMAND` | `ytdl-sub --version` | how the ytdl-sub version is read |
 | `EXIT_LABEL` | `own address` | the exit text when there is no provider |
+| `EXIT_PROBE` | `https://1.1.1.1/cdn-cgi/trace` | asked from inside `YTDL_CONTAINER` for the tunnel's address when gluetun reports none; the answer is that trace format or the bare address; `none` turns it off |
+| `REFUSED_FOR` | `24h` | how long an address that `gluetun-reconnect` left stays out of its reconnects |
 | `TRIGGER_COOLDOWN` | `300` | seconds between firings of the same trigger |
+| `TRIGGER_AFTER` | `3` for `gluetun-reconnect`, `1` for the rest | matching lines it takes to fire; set, it applies to every trigger |
+| `TRIGGER_WITHIN` | `120` | seconds those lines have to come in |
 | `RESCAN` | `30m` | archive scan while idle (it always runs after a run) |
 | `HEALTH_MAX_AGE` | `6h` | without a container healthcheck, how old `.last-success` may be before unhealthy |
 
